@@ -1,14 +1,22 @@
-#include <uapi/linux/ptrace.h>
-#include <linux/sched.h>
+#include "events.h"
+
+BPF_PERF_OUTPUT(events);
 
 TRACEPOINT_PROBE(syscalls, sys_enter_execve)
 {
-    u32 pid = bpf_get_current_pid_tgid() >> 32;
+    struct event_t event = {};
 
-    char comm[TASK_COMM_LEN] = {};
-    bpf_get_current_comm(&comm, sizeof(comm));
+    u64 pid_tgid = bpf_get_current_pid_tgid();
+    u64 uid_gid = bpf_get_current_uid_gid();
 
-    bpf_trace_printk("execve detected: PID=%d COMM=%s\n", pid, comm);
+    event.timestamp_ns = bpf_ktime_get_ns();
+    event.event_type = EVENT_EXEC;
+    event.pid = pid_tgid >> 32;
+    event.uid = (u32)uid_gid;
+
+    bpf_get_current_comm(&event.comm, sizeof(event.comm));
+
+    events.perf_submit(args, &event, sizeof(event));
 
     return 0;
 }
