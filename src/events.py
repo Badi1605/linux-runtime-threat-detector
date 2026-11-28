@@ -2,6 +2,31 @@ import ctypes
 from dataclasses import dataclass
 
 
+class PtraceData(ctypes.Structure):
+    _fields_ = [
+        ("request", ctypes.c_uint32),
+        ("target_tid", ctypes.c_int32),
+        ("result", ctypes.c_int64),
+        ("addr", ctypes.c_uint64),
+        ("data", ctypes.c_uint64),
+    ]
+
+
+class TcpData(ctypes.Structure):
+    _fields_ = [
+        ("destination_ipv4", ctypes.c_uint32),
+        ("destination_port", ctypes.c_uint16),
+        ("reserved", ctypes.c_uint16),
+    ]
+
+
+class EventDetails(ctypes.Union):
+    _fields_ = [
+        ("ptrace", PtraceData),
+        ("tcp", TcpData),
+    ]
+
+
 class Event(ctypes.Structure):
     _fields_ = [
         ("timestamp_ns", ctypes.c_uint64),
@@ -10,6 +35,7 @@ class Event(ctypes.Structure):
         ("uid", ctypes.c_uint32),
         ("reserved", ctypes.c_uint32),
         ("comm", ctypes.c_char * 16),
+        ("details", EventDetails),
     ]
 
 
@@ -27,6 +53,11 @@ class DecodedEvent:
     pid: int
     uid: int
     comm: str
+    request: int | None = None
+    target_tid: int | None = None
+    result: int | None = None
+    addr: int | None = None
+    data: int | None = None
 
 
 def decode_event(data, sample_size):
@@ -48,7 +79,7 @@ def decode_event(data, sample_size):
         errors="replace"
     )
 
-    return DecodedEvent(
+    event = DecodedEvent(
         timestamp_ns=raw_event.timestamp_ns,
         event_type=EVENT_TYPES.get(
             raw_event.event_type,
@@ -58,3 +89,21 @@ def decode_event(data, sample_size):
         uid=raw_event.uid,
         comm=comm,
     )
+
+    if raw_event.event_type == 2:
+        ptrace = raw_event.details.ptrace
+
+        event = DecodedEvent(
+            timestamp_ns=event.timestamp_ns,
+            event_type=event.event_type,
+            pid=event.pid,
+            uid=event.uid,
+            comm=event.comm,
+            request=ptrace.request,
+            target_tid=ptrace.target_tid,
+            result=ptrace.result,
+            addr=ptrace.addr,
+            data=ptrace.data,
+        )
+
+    return event
