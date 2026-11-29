@@ -1,4 +1,5 @@
 import ctypes
+import socket
 from dataclasses import dataclass
 
 
@@ -58,6 +59,8 @@ class DecodedEvent:
     result: int | None = None
     addr: int | None = None
     data: int | None = None
+    destination_ipv4: str | None = None
+    destination_port: int | None = None
 
 
 def decode_event(data, sample_size):
@@ -94,16 +97,33 @@ def decode_event(data, sample_size):
         ptrace = raw_event.details.ptrace
 
         event = DecodedEvent(
-            timestamp_ns=event.timestamp_ns,
-            event_type=event.event_type,
-            pid=event.pid,
-            uid=event.uid,
-            comm=event.comm,
-            request=ptrace.request,
-            target_tid=ptrace.target_tid,
-            result=ptrace.result,
-            addr=ptrace.addr,
-            data=ptrace.data,
+            **{
+                **event.__dict__,
+                "request": ptrace.request,
+                "target_tid": ptrace.target_tid,
+                "result": ptrace.result,
+                "addr": ptrace.addr,
+                "data": ptrace.data,
+            }
+        )
+
+    elif raw_event.event_type == 3:
+        tcp = raw_event.details.tcp
+
+        ip_bytes = ctypes.string_at(
+            ctypes.addressof(tcp),
+            4
+        )
+
+        destination_ipv4 = socket.inet_ntoa(ip_bytes)
+        destination_port = socket.ntohs(tcp.destination_port)
+
+        event = DecodedEvent(
+            **{
+                **event.__dict__,
+                "destination_ipv4": destination_ipv4,
+                "destination_port": destination_port,
+            }
         )
 
     return event

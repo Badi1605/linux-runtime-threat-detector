@@ -63,6 +63,19 @@ def handle_event(cpu, data, size):
         )
         return
 
+    if event.event_type == "TCP_CONNECT":
+        print(
+            f"[TCP_CONNECT] MONO=+{timestamp:.3f}s "
+            f"CPU={cpu} "
+            f"PID={event.pid} "
+            f"UID={event.uid} "
+            f"COMM={event.comm} "
+            f"DESTINATION={event.destination_ipv4} "
+            f"PORT={event.destination_port}",
+            flush=True
+        )
+        return
+
     print(
         f"[{event.event_type}] "
         f"MONO=+{timestamp:.3f}s "
@@ -80,6 +93,7 @@ def main():
 
     exec_source = ebpf_dir / "execve_probe.c"
     ptrace_source = ebpf_dir / "ptrace_probe.c"
+    tcp_source = ebpf_dir / "tcp_probe.c"
 
     try:
         print("[1] Loading execve probe...", flush=True)
@@ -96,21 +110,40 @@ def main():
             cflags=[f"-I{ebpf_dir}"]
         )
 
-        print("[3] Opening perf buffers...", flush=True)
+        print("[3] Loading TCP probe...", flush=True)
+
+        tcp_bpf = BPF(
+            src_file=str(tcp_source),
+            cflags=[f"-I{ebpf_dir}"]
+        )
+
+        print("[4] Attaching TCP kprobe...", flush=True)
+
+        tcp_bpf.attach_kprobe(
+            event="tcp_v4_connect",
+            fn_name="trace_tcp_v4_connect"
+        )
+
+        print("[5] Opening perf buffers...", flush=True)
 
         exec_bpf["events"].open_perf_buffer(handle_event)
         ptrace_bpf["events"].open_perf_buffer(handle_event)
+        tcp_bpf["events"].open_perf_buffer(handle_event)
 
-        print("[SUCCESS] Both probes are active.", flush=True)
-        print("[INFO] Monitoring execve and ptrace activity.")
-        print("[INFO] Press Ctrl+C to stop.\n")
+        print("\n[SUCCESS] All three probes are active.")
+        print("[INFO] Monitoring:")
+        print("  - Process execution (execve)")
+        print("  - Ptrace activity")
+        print("  - Outbound IPv4 TCP connection attempts")
+        print("[INFO] Press Ctrl+C to stop.\n", flush=True)
 
         while True:
             exec_bpf.perf_buffer_poll(timeout=100)
             ptrace_bpf.perf_buffer_poll(timeout=0)
+            tcp_bpf.perf_buffer_poll(timeout=0)
 
     except KeyboardInterrupt:
-        print("\n[INFO] Monitor stopped.")
+        print("\n[INFO] Monitor stopped.", flush=True)
 
     except Exception as error:
         print(f"[ERROR] {error}", file=sys.stderr)
