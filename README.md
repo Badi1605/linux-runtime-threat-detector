@@ -1,102 +1,219 @@
 # Linux Runtime Threat Detector
 
-A lightweight Linux runtime security monitoring tool built
-with eBPF, BCC, and Python.
+A Linux runtime monitoring tool built with eBPF, BCC and Python. It observes selected kernel-level activity and reports structured events in real time.
 
-The project explores how kernel-level events can be collected
-and analyzed to identify potentially suspicious runtime activity.
+## Monitored activity
 
-## Project Status
+- **Process execution:** observes `execve` system calls.
+- **Ptrace activity:** records ptrace requests and their return values.
+- **Outbound TCP connections:** records IPv4 TCP connection attempts.
 
-Early development.
+The monitor supports human-readable output and JSON Lines for downstream processing.
 
-### Implemented
+## Features
 
-- Process execution monitoring using sys_enter_execve.
-- Ptrace syscall monitoring using entry and exit tracepoints.
-- Correlation of ptrace requests with return values.
-- Outbound IPv4 TCP connection monitoring.
-- Structured kernel events transferred through BCC perf buffers.
-- Python event decoding and terminal output.
+### Process execution
 
-## Technology Stack
+Uses the `sys_enter_execve` tracepoint.
 
-- Linux
-- eBPF
-- BCC
-- Python
-- C
+Captured fields:
+- Monotonic timestamp
+- Process ID (PID)
+- User ID (UID)
+- Process name (`comm`)
+- CPU identifier
 
-## Project Structure
+### Ptrace activity
 
-    linux-runtime-threat-detector/
-    ├── docs/
-    │   ├── ptrace-detection.md
-    │   └── tcp-monitoring.md
-    ├── src/
-    │   ├── ebpf/
-    │   │   ├── events.h
-    │   │   ├── execve_probe.c
-    │   │   ├── ptrace_probe.c
-    │   │   └── tcp_probe.c
-    │   ├── events.py
-    │   └── main.py
-    └── tests/
-        └── demo/
+Uses `sys_enter_ptrace` and `sys_exit_ptrace` tracepoints. Entry and exit events are correlated so the monitor can report the syscall result.
 
-## Running the Monitor
+Captured fields:
+- Ptrace request and request code
+- Target thread ID
+- Return value
+- Address and data arguments
+- Process information
 
-From the project directory:
+Recognized requests include `PTRACE_TRACEME`, `PTRACE_ATTACH`, `PTRACE_DETACH`, `PTRACE_CONT` and `PTRACE_SEIZE`. Unknown request codes are also reported.
 
-    sudo python3 src/main.py
+### Outbound IPv4 TCP connections
 
-Press Ctrl+C to stop.
+Uses a kprobe attached to `tcp_v4_connect`.
 
-## Detection Capabilities
+Captured fields:
+- Destination IPv4 address
+- Destination TCP port
+- Process ID and user ID
+- Process name
+- Monotonic timestamp
 
-### Process Execution
+This records connection attempts, not proof that a connection was successfully established.
 
-Monitors sys_enter_execve.
+## Architecture
 
-Reports process ID, user ID, process name, CPU and
-monotonic timestamp.
+The eBPF probes collect kernel events and submit structured records through BCC perf buffers. The Python application decodes the records and prints them in the selected output format.
 
-### Ptrace Activity
+See [docs/architecture.md](docs/architecture.md) for the event flow and shared event structure.
 
-Monitors sys_enter_ptrace and sys_exit_ptrace.
+## Requirements
 
-Reports caller identity, target thread ID, ptrace request
-and syscall result.
+- Linux with eBPF support
+- BCC and its Python bindings
+- Python 3
+- Root privileges to load and attach the probes
 
-Both successful and failed operations are recorded.
+## Installation and usage
 
-### TCP Connection Attempts
+Clone the repository:
 
-Uses a kprobe attached to tcp_v4_connect.
+```bash
+git clone https://github.com/Badi1605/linux-runtime-threat-detector.git
+cd linux-runtime-threat-detector
+```
 
-Reports process identity, destination IPv4 address
-and destination TCP port.
+Start the monitor:
 
-The current implementation supports IPv4 TCP connections.
+```bash
+sudo python3 src/main.py
+```
 
-## Limitations
+Use JSON Lines output:
 
-- Detection signals do not automatically indicate malicious activity.
-- Legitimate applications may generate the same events.
-- Ptrace detection records syscall attempts and results.
-- TCP monitoring observes connection attempts, not their final outcome.
-- IPv6 and UDP are not currently supported.
-- The initial implementation targets Linux x86-64.
-- Administrative privileges are required in the tested setup.
+```bash
+sudo python3 src/main.py --json
+```
 
-## Learning Objectives
+Save JSON Lines to a file:
 
-- Understand eBPF and Linux kernel instrumentation.
-- Monitor Linux process and network activity.
-- Transfer structured events from kernel to userspace.
-- Build and test defensive runtime monitoring capabilities.
+```bash
+sudo python3 src/main.py --json > events.jsonl
+```
+
+In JSON mode, status messages are written to standard error, leaving standard output available for event records.
+
+Stop the monitor with Ctrl+C.
+
+## Example output
+
+Human-readable:
+
+```text
+[EXEC] MONO=+2954.680s CPU=2 PID=8941 UID=1000 COMM=zsh
+[PTRACE] MONO=+2954.681s CPU=2 PID=8941 UID=1000 COMM=ptrace_traceme REQUEST=PTRACE_TRACEME TARGET_TID=0 RET=0 ADDR=0x0 DATA=0x0
+[TCP_CONNECT] MONO=+2954.814s CPU=2 PID=8945 UID=1000 COMM=python3 DESTINATION=127.0.0.1 PORT=38173
+```
+
+JSON Lines:
+
+Each line is an independent JSON object. For example:
+
+```json
+{
+  "schema_version": 1,
+  "event_type": "TCP_CONNECT",
+  "timestamp_monotonic_ns": 123456789,
+  "timestamp_monotonic_seconds": 0.123456789,
+  "cpu": 2,
+  "pid": 4242,
+  "uid": 1000,
+  "comm": "python3",
+  "destination_ipv4": "127.0.0.1",
+  "destination_port": 443
+}
+```
+
+The monitor also emits `EVENTS_LOST` records in JSON mode when a perf buffer reports dropped events.
+
+## Testing
+
+Run the Python unit tests:
+
+```bash
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Run Python compilation checks:
+
+```bash
+python3 -m compileall -q src tests
+```
+
+Check patch whitespace:
+
+```bash
+git diff --check
+```
+
+## Demonstration programs
+
+The `tests/demo/` directory contains programs that generate monitored activity:
+
+| Program | Purpose |
+|---|---|
+| `ptrace_traceme.c` | Tests `PTRACE_TRACEME` |
+| `ptrace_attach.c` | Tests attaching to and detaching from a child process |
+| `ptrace_failure.c` | Tests a failed ptrace operation |
+| `tcp_connect.py` | Generates a local TCP connection |
+| `stress_test.py` | Generates multiple process executions and TCP connections |
+
+Compile and run a C demonstration:
+
+```bash
+gcc -Wall -Wextra -O2 -o /tmp/ptrace_traceme tests/demo/ptrace_traceme.c
+/tmp/ptrace_traceme
+```
+
+Run the TCP demonstration:
+
+```bash
+python3 tests/demo/tcp_connect.py
+```
+
+Run the stress workload:
+
+```bash
+python3 tests/demo/stress_test.py
+```
+
+In a previous test run, the monitor captured all 100 expected process execution events and all 100 expected TCP connection events, with zero reported lost events. This is a result from that test run, not a guarantee for every system or workload.
+
+## Project structure
+
+```text
+linux-runtime-threat-detector/
+├── docs/
+│   ├── architecture.md
+│   ├── ptrace-detection.md
+│   └── tcp-monitoring.md
+├── src/
+│   ├── ebpf/
+│   │   ├── events.h
+│   │   ├── execve_probe.c
+│   │   ├── ptrace_probe.c
+│   │   └── tcp_probe.c
+│   ├── events.py
+│   └── main.py
+├── tests/
+│   ├── demo/
+│   │   ├── ptrace_attach.c
+│   │   ├── ptrace_failure.c
+│   │   ├── ptrace_traceme.c
+│   │   ├── stress_test.py
+│   │   └── tcp_connect.py
+│   └── test_events.py
+├── .gitignore
+├── LICENSE
+└── README.md
+```
+
+## Current limitations
+
+- TCP monitoring currently covers IPv4 TCP connection attempts only.
+- UDP and IPv6 monitoring are not implemented.
+- The monitored events are telemetry, not proof of malicious activity.
+- The project does not block processes, terminate connections or prevent system calls.
+- The current implementation depends on kernel features and BCC support available on the host.
 
 ## Disclaimer
 
-For educational and defensive security research on systems
-you own or are authorized to monitor.
+This project is intended for educational and defensive security research on systems you own or are authorized to monitor.
